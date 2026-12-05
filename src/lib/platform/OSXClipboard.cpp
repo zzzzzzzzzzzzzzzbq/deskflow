@@ -9,6 +9,7 @@
 
 #include "arch/ArchException.h"
 #include "base/Log.h"
+#include "platform/ClipboardFiles.h"
 #include "platform/OSXClipboardBMPConverter.h"
 #include "platform/OSXClipboardHTMLConverter.h"
 #include "platform/OSXClipboardImageConverter.h"
@@ -18,6 +19,9 @@
 #include "platform/OSXClipboardUTF8Converter.h"
 
 #include <algorithm>
+#include <cstdint>
+
+#include <QUrl>
 
 //
 // OSXClipboard
@@ -109,6 +113,20 @@ void OSXClipboard::add(Format format, const std::string &data)
   if (m_pboard == nullptr)
     return;
 
+  if (format == Format::Files) {
+    const auto paths = deskflow::clipboardFiles::stage(data);
+    for (qsizetype index = 0; index < paths.size(); ++index) {
+      const auto url = QUrl::fromLocalFile(paths[index]).toEncoded();
+      auto bytes = CFDataCreate(kCFAllocatorDefault, reinterpret_cast<const UInt8 *>(url.constData()), url.size());
+      if (bytes) {
+        const auto item = reinterpret_cast<PasteboardItemID>(static_cast<std::uintptr_t>(index + 1));
+        PasteboardPutItemFlavor(m_pboard, item, CFSTR("public.file-url"), bytes, kPasteboardFlavorNoFlags);
+        CFRelease(bytes);
+      }
+    }
+    return;
+  }
+
   const auto size = formatSize(data.size());
   LOG_DEBUG("adding to clipboard, format: %d, size: %s", format, size.constData());
   if (format == IClipboard::Format::Text) {
@@ -173,8 +191,26 @@ IClipboard::Time OSXClipboard::getTime() const
 
 bool OSXClipboard::has(Format format) const
 {
+  if (m_pboard == nullptr)
+    return false;
+
+  if (format == Format::Files) {
+    ItemCount count = 0;
+    if (PasteboardGetItemCount(m_pboard, &count) != noErr || count > 8192)
+      return false;
+
+    PasteboardItemID item;
+    for (ItemCount index = 1; index <= count; ++index) {
+      PasteboardFlavorFlags flags;
+      if (PasteboardGetItemIdentifier(m_pboard, index, &item) == noErr &&
+          PasteboardGetItemFlavorFlags(m_pboard, item, CFSTR("public.file-url"), &flags) == noErr)
+        return true;
+    }
+    return false;
+  }
+
   const auto available = [this](Format candidate) { return findConverter(candidate) != nullptr; };
-  return m_pboard != nullptr && sourceToSend(format, available).has_value();
+  return sourceToSend(format, available).has_value();
 }
 
 std::string OSXClipboard::get(Format format) const
@@ -182,7 +218,15 @@ std::string OSXClipboard::get(Format format) const
   if (m_pboard == nullptr)
     return {};
 
-  const auto available = [this](Format candidate) { return findConverter(candidate) != nullptr; };
+  if (format == Format::Files) {
+    ItemCount count = 0;
+    if (PasteboardGetItemCount(m_pboard, &count) != noErr || count > 8192)
+      return {};
+
+    QByteArray urls;
+    for (ItemCount index = 1; index <= count; ++index) {
+      CFDataRef bytes = nullptr;
+      const auto available = [this](Format candidate) { return findConverter(candidate) != nullptr; };
   const auto source = sourceToSend(format, available);
   std::string data;
   if (source == Format::Bitmap) {

@@ -11,6 +11,14 @@ if (WIN32 OR (UNIX AND NOT APPLE))
   )
 endif()
 
+create_test(
+  NAME ClipboardFilesTests
+  DEPENDS platform
+  LIBS app base arch
+  SOURCE ClipboardFilesTests.cpp
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/src/lib/platform"
+)
+
 if (WIN32)
   create_test(
     NAME MSWindowsClipboardTests

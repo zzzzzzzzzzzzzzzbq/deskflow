@@ -9,6 +9,7 @@
 #include "base/Log.h"
 #include "base/Unicode.h"
 #include "deskflow/ClipboardChunk.h"
+#include "platform/ClipboardFiles.h"
 #include "platform/ClipboardImage.h"
 #include "platform/EiClipboard.h"
 
@@ -267,7 +268,12 @@ void PortalClipboard::serveSelectionTransfer(EiClipboard *cache, XdpSession *ses
   {
     // streamed, so a large image reaches the app as it's encoded rather than after, which apps give up waiting for
     SelectionPipe pipe(fd);
-    served = writeFormat(requested->format, *held, raw, &pipe);
+    if (requested->format == IClipboard::Format::Files) {
+      const auto uriList = QByteArray::fromStdString(clipboardFiles::toUriList(raw.toStdString(), mime[0] == 'x'));
+      served = !uriList.isEmpty() && pipe.write(uriList) == uriList.size();
+    } else {
+      served = writeFormat(requested->format, *held, raw, &pipe);
+    }
     written = pipe.writtenBytes();
   }
 
@@ -329,8 +335,17 @@ bool PortalClipboard::readSelectionIntoCache(
       // the source app is still busy with this request, and each further one would queue behind it
       timedOut = !data;
 
-      if (data && !data->isEmpty())
-        reads.append({format, *data});
+      if (data && !data->isEmpty()) {
+        if (format == IClipboard::Format::Files) {
+          const auto packed = QByteArray::fromStdString(
+              clipboardFiles::fromUriList(data->toStdString(), entry.mime[0] == 'x')
+          );
+          if (!packed.isEmpty())
+            reads.append({format, packed});
+        } else {
+          reads.append({format, *data});
+        }
+      }
     }
   }
 

@@ -11,6 +11,7 @@
 #include "platform/XWindowsClipboard.h"
 
 #include "base/Stopwatch.h"
+#include "platform/ClipboardFiles.h"
 #include "platform/ClipboardImage.h"
 #include "platform/XWindowsClipboardBMPConverter.h"
 #include "platform/XWindowsClipboardHTMLConverter.h"
@@ -33,6 +34,38 @@
 //
 // XWindowsClipboard
 //
+
+namespace {
+
+class XWindowsClipboardFilesConverter : public XWindowsClipboardUTF8Converter
+{
+public:
+  XWindowsClipboardFilesConverter(Display *display, const char *mime, bool gnome)
+      : XWindowsClipboardUTF8Converter(display, mime),
+        m_gnome(gnome)
+  {
+  }
+
+  IClipboard::Format getFormat() const override
+  {
+    return IClipboard::Format::Files;
+  }
+
+  std::string fromIClipboard(const std::string &data) const override
+  {
+    return deskflow::clipboardFiles::toUriList(data, m_gnome);
+  }
+
+  std::string toIClipboard(const std::string &data) const override
+  {
+    return deskflow::clipboardFiles::fromUriList(data, m_gnome);
+  }
+
+private:
+  bool m_gnome;
+};
+
+} // namespace
 
 XWindowsClipboard::XWindowsClipboard(Display *display, Window window, ClipboardID id)
     : m_display(display),
@@ -62,6 +95,8 @@ XWindowsClipboard::XWindowsClipboard(Display *display, Window window, ClipboardI
   }
 
   // add converters, most desired first
+  m_converters.push_back(new XWindowsClipboardFilesConverter(m_display, "text/uri-list", false));
+  m_converters.push_back(new XWindowsClipboardFilesConverter(m_display, "x-special/gnome-copied-files", true));
   m_converters.push_back(new XWindowsClipboardHTMLConverter(m_display, "text/html"));
   m_converters.push_back(new XWindowsClipboardHTMLConverter(m_display, "application/x-moz-nativehtml"));
   m_converters.push_back(new XWindowsClipboardRawConverter(m_display, "image/gif", IClipboard::Format::GIF));
@@ -538,6 +573,8 @@ void XWindowsClipboard::icccmFillCache()
 
     // add to clipboard and note we've done it
     m_data[formatID] = converter->toIClipboard(targetData);
+    if (converter->getFormat() == Format::Files && m_data[formatID].empty())
+      continue;
     m_added[formatID] = true;
     LOG(
         (CLOG_DEBUG "added format %d for target %s (%u %s)", formatID,
@@ -764,6 +801,8 @@ void XWindowsClipboard::motifFillCache()
 
     // add to clipboard and note we've done it
     m_data[formatID] = converter->toIClipboard(targetData);
+    if (converter->getFormat() == Format::Files && m_data[formatID].empty())
+      continue;
     m_added[formatID] = true;
     LOG_DEBUG("added format %d for target %s", format, XWindowsUtil::atomToString(m_display, target).c_str());
   }

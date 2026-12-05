@@ -33,6 +33,8 @@ public:
 
   // Listed in preference order. Other image types are only read, as raw pixels, and sent as a png.
   static constexpr SupportedMime kSupportedMimes[] = {
+      {"text/uri-list", IClipboard::Format::Files, nullptr, true},
+      {"x-special/gnome-copied-files", IClipboard::Format::Files, nullptr, true},
       {"image/gif", IClipboard::Format::GIF, nullptr, true},
       {"image/svg+xml", IClipboard::Format::SVG, nullptr, true},
       {"image/png", IClipboard::Format::PNG, nullptr, true},

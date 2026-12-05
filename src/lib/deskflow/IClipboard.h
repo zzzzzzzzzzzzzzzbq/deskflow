@@ -68,6 +68,7 @@ public:
     RTF,         //!< RTF document, unchanged
     WebP,        //!< WebP image file, unchanged
     TIFF,        //!< TIFF image file, unchanged
+    Files,       //!< DFF1 bundle of regular files and directories
     TotalFormats //!< The number of clipboard formats supported
   };
 
