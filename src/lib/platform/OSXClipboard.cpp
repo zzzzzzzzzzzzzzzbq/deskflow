@@ -224,9 +224,33 @@ std::string OSXClipboard::get(Format format) const
       return {};
 
     QByteArray urls;
+    PasteboardItemID item;
     for (ItemCount index = 1; index <= count; ++index) {
       CFDataRef bytes = nullptr;
-      const auto available = [this](Format candidate) { return findConverter(candidate) != nullptr; };
+      if (PasteboardGetItemIdentifier(m_pboard, index, &item) != noErr)
+        return {};
+      PasteboardFlavorFlags flags;
+      if (PasteboardGetItemFlavorFlags(m_pboard, item, CFSTR("public.file-url"), &flags) != noErr)
+        continue;
+      if (PasteboardCopyItemFlavorData(m_pboard, item, CFSTR("public.file-url"), &bytes) != noErr)
+        return {};
+      if (CFDataGetLength(bytes) > 16384) {
+        CFRelease(bytes);
+        return {};
+      }
+
+      const auto url = QUrl::fromEncoded(
+          QByteArray(reinterpret_cast<const char *>(CFDataGetBytePtr(bytes)), CFDataGetLength(bytes)), QUrl::StrictMode
+      );
+      CFRelease(bytes);
+      if (!url.isValid() || !url.isLocalFile() || !url.host().isEmpty())
+        return {};
+      urls += url.toEncoded() + '\n';
+    }
+    return deskflow::clipboardFiles::fromUriList(urls.toStdString());
+  }
+
+  const auto available = [this](Format candidate) { return findConverter(candidate) != nullptr; };
   const auto source = sourceToSend(format, available);
   std::string data;
   if (source == Format::Bitmap) {
