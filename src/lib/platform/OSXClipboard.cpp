@@ -239,10 +239,26 @@ std::string OSXClipboard::get(Format format) const
         return {};
       }
 
-      const auto url = QUrl::fromEncoded(
-          QByteArray(reinterpret_cast<const char *>(CFDataGetBytePtr(bytes)), CFDataGetLength(bytes)), QUrl::StrictMode
+      CFURLRef refUrl = CFURLCreateWithBytes(
+          kCFAllocatorDefault, CFDataGetBytePtr(bytes), CFDataGetLength(bytes), kCFStringEncodingUTF8, nullptr
       );
       CFRelease(bytes);
+      if (!refUrl)
+        return {};
+      CFURLRef pathUrl = CFURLCreateFilePathURL(kCFAllocatorDefault, refUrl, nullptr);
+      CFRelease(refUrl);
+      if (!pathUrl)
+        return {};
+      CFDataRef resolved = CFURLCreateData(kCFAllocatorDefault, pathUrl, kCFStringEncodingUTF8, false);
+      CFRelease(pathUrl);
+      if (!resolved)
+        return {};
+
+      const auto url = QUrl::fromEncoded(
+          QByteArray(reinterpret_cast<const char *>(CFDataGetBytePtr(resolved)), CFDataGetLength(resolved)),
+          QUrl::StrictMode
+      );
+      CFRelease(resolved);
       if (!url.isValid() || !url.isLocalFile() || !url.host().isEmpty())
         return {};
       urls += url.toEncoded() + '\n';
