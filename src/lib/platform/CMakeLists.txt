@@ -204,7 +204,7 @@ endif()
 add_library(platform STATIC ${PLATFORM_SOURCES} ClipboardFiles.cpp ClipboardFiles.h)
 
 if(WIN32)
-  target_link_libraries(platform PRIVATE shell32)
+  target_link_libraries(platform PRIVATE shell32 wtsapi32 advapi32)
 endif()
 
 target_link_libraries(platform PUBLIC client ${libs})

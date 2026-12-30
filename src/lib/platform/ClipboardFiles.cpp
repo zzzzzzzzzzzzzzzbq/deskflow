@@ -23,8 +23,108 @@
 
 #include <mutex>
 
+#ifdef Q_OS_WIN
+#include <vector>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <Windows.h>
+#include <AclAPI.h>
+#include <WtsApi32.h>
+#endif
+
 namespace deskflow::clipboardFiles {
 namespace {
+
+#ifdef Q_OS_WIN
+bool isRunningAsSystem()
+{
+  HANDLE token = nullptr;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+    return false;
+
+  DWORD size = 0;
+  GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+  std::vector<BYTE> buffer(size);
+  bool isSystem = false;
+  if (size > 0 && GetTokenInformation(token, TokenUser, buffer.data(), size, &size)) {
+    const auto *user = reinterpret_cast<const TOKEN_USER *>(buffer.data());
+    isSystem = IsWellKnownSid(user->User.Sid, WinLocalSystemSid) != FALSE;
+  }
+  CloseHandle(token);
+  return isSystem;
+}
+
+void grantActiveUserReadAccess(const QString &path)
+{
+  const DWORD sessionId = WTSGetActiveConsoleSessionId();
+  if (sessionId == 0xFFFFFFFF)
+    return;
+
+  HANDLE userToken = nullptr;
+  if (!WTSQueryUserToken(sessionId, &userToken)) {
+    LOG_WARN("unable to query active user token for clipboard staging ACL: %lu", GetLastError());
+    return;
+  }
+
+  DWORD size = 0;
+  GetTokenInformation(userToken, TokenUser, nullptr, 0, &size);
+  std::vector<BYTE> userBuffer(size);
+  BYTE systemSidBuffer[SECURITY_MAX_SID_SIZE];
+  DWORD systemSidSize = sizeof(systemSidBuffer);
+
+  if (size > 0 && GetTokenInformation(userToken, TokenUser, userBuffer.data(), size, &size) &&
+      CreateWellKnownSid(WinLocalSystemSid, nullptr, systemSidBuffer, &systemSidSize)) {
+    const auto *user = reinterpret_cast<const TOKEN_USER *>(userBuffer.data());
+
+    EXPLICIT_ACCESSW entries[2]{};
+    entries[0].grfAccessPermissions = FILE_ALL_ACCESS;
+    entries[0].grfAccessMode = SET_ACCESS;
+    entries[0].grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+    entries[0].Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    entries[0].Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+    entries[0].Trustee.ptstrName = reinterpret_cast<LPWSTR>(systemSidBuffer);
+
+    entries[1].grfAccessPermissions = GENERIC_READ | GENERIC_EXECUTE;
+    entries[1].grfAccessMode = SET_ACCESS;
+    entries[1].grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+    entries[1].Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    entries[1].Trustee.TrusteeType = TRUSTEE_IS_USER;
+    entries[1].Trustee.ptstrName = reinterpret_cast<LPWSTR>(user->User.Sid);
+
+    PACL acl = nullptr;
+    if (SetEntriesInAclW(2, entries, nullptr, &acl) == ERROR_SUCCESS) {
+      std::wstring widePath = QDir::toNativeSeparators(path).toStdWString();
+      const DWORD result = SetNamedSecurityInfoW(
+          widePath.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, nullptr,
+          nullptr, acl, nullptr
+      );
+      if (result != ERROR_SUCCESS) {
+        LOG_WARN("unable to set ACL on clipboard staging dir: %lu", result);
+      }
+      LocalFree(acl);
+    }
+  }
+
+  CloseHandle(userToken);
+}
+
+QString stagingBasePath()
+{
+  if (isRunningAsSystem()) {
+    const QString shared = qEnvironmentVariable("ProgramData", QStringLiteral("C:/ProgramData")) +
+                           QStringLiteral("/Deskflow/clipboard");
+    if (QDir().mkpath(shared))
+      return shared;
+  }
+  return QDir::tempPath();
+}
+#else
+QString stagingBasePath()
+{
+  return QDir::tempPath();
+}
+#endif
 
 constexpr quint32 kMagic = 0x44464631; // DFF1
 constexpr qsizetype kMaxBytes = 64 * 1024 * 1024;
@@ -188,7 +288,7 @@ QStringList stage(std::string_view data)
   if (data.size() < sizeof(kMagic) || data.size() > kMaxBytes)
     return {};
 
-  static QTemporaryDir storage(QDir::tempPath() + QStringLiteral("/deskflow-clipboard-XXXXXX"));
+  static QTemporaryDir storage(stagingBasePath() + QStringLiteral("/deskflow-clipboard-XXXXXX"));
   static std::mutex mutex;
   static QHash<QByteArray, QStringList> staged;
   static qsizetype usedBytes = 0;
@@ -204,6 +304,12 @@ QStringList stage(std::string_view data)
   QTemporaryDir transfer(storage.filePath(QStringLiteral("files-XXXXXX")));
   if (!transfer.isValid())
     return {};
+
+#ifdef Q_OS_WIN
+  if (isRunningAsSystem()) {
+    grantActiveUserReadAccess(transfer.path());
+  }
+#endif
 
   qsizetype cost = 0;
   auto paths = extract(archive, transfer.path(), kMaxStagedBytes - usedBytes, cost);

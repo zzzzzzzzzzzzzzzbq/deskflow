@@ -24,9 +24,75 @@
 #include <iterator>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <WtsApi32.h>
+#include <vector>
 
 #include <QByteArrayList>
 #include <QString>
+
+namespace {
+
+bool isRunningAsSystem()
+{
+  HANDLE token = nullptr;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+    return false;
+
+  DWORD size = 0;
+  GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+  std::vector<BYTE> buffer(size);
+  bool isSystem = false;
+  if (size > 0 && GetTokenInformation(token, TokenUser, buffer.data(), size, &size)) {
+    const auto *user = reinterpret_cast<const TOKEN_USER *>(buffer.data());
+    isSystem = IsWellKnownSid(user->User.Sid, WinLocalSystemSid) != FALSE;
+  }
+  CloseHandle(token);
+  return isSystem;
+}
+
+class ActiveUserImpersonation
+{
+public:
+  ActiveUserImpersonation()
+  {
+    if (!isRunningAsSystem())
+      return;
+
+    const DWORD sessionId = WTSGetActiveConsoleSessionId();
+    if (sessionId == 0xFFFFFFFF)
+      return;
+
+    if (!WTSQueryUserToken(sessionId, &m_token)) {
+      LOG_DEBUG("unable to query active user token for clipboard file read: %lu", GetLastError());
+      return;
+    }
+
+    if (ImpersonateLoggedOnUser(m_token)) {
+      m_impersonating = true;
+    } else {
+      LOG_DEBUG("unable to impersonate active user for clipboard file read: %lu", GetLastError());
+    }
+  }
+
+  ~ActiveUserImpersonation()
+  {
+    if (m_impersonating) {
+      RevertToSelf();
+    }
+    if (m_token != nullptr) {
+      CloseHandle(m_token);
+    }
+  }
+
+  ActiveUserImpersonation(const ActiveUserImpersonation &) = delete;
+  ActiveUserImpersonation &operator=(const ActiveUserImpersonation &) = delete;
+
+private:
+  HANDLE m_token = nullptr;
+  bool m_impersonating = false;
+};
+
+} // namespace
 
 //
 // MSWindowsClipboard
@@ -265,8 +331,10 @@ std::string MSWindowsClipboard::read(Format format) const
 {
   if (format == Format::Files) {
     const auto drop = static_cast<HDROP>(GetClipboardData(CF_HDROP));
-    if (!drop)
+    if (!drop) {
+      LOG_DEBUG("failed to read CF_HDROP clipboard data: %lu", GetLastError());
       return {};
+    }
 
     const auto count = DragQueryFileW(drop, 0xffffffff, nullptr, 0);
     if (count > 8192)
@@ -282,6 +350,7 @@ std::string MSWindowsClipboard::read(Format format) const
         return {};
       paths.append(QString::fromWCharArray(path.data(), length));
     }
+    ActiveUserImpersonation impersonation;
     return deskflow::clipboardFiles::pack(paths);
   }
 
@@ -317,9 +386,10 @@ std::string MSWindowsClipboard::read(Format format) const
 
 void MSWindowsClipboard::logUnreadableFormats() const
 {
-  const bool readable = std::ranges::any_of(m_converters, [](const IMSWindowsClipboardConverter *converter) {
-    return IsClipboardFormatAvailable(converter->getWin32Format()) != 0;
-  });
+  const bool readable = IsClipboardFormatAvailable(CF_HDROP) != 0 ||
+                        std::ranges::any_of(m_converters, [](const IMSWindowsClipboardConverter *converter) {
+                          return IsClipboardFormatAvailable(converter->getWin32Format()) != 0;
+                        });
   if (readable || CountClipboardFormats() == 0) {
     return;
   }
