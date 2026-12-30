@@ -57,6 +57,24 @@ public:
   void setFacade(IMSWindowsClipboardFacade &facade);
   void logUnreadableFormats() const;
 
+  //! Impersonate the active console session user while in scope when running as SYSTEM (re-entrant)
+  class ScopedActiveUserImpersonation
+  {
+  public:
+    ScopedActiveUserImpersonation();
+    ~ScopedActiveUserImpersonation();
+    ScopedActiveUserImpersonation(const ScopedActiveUserImpersonation &) = delete;
+    ScopedActiveUserImpersonation &operator=(const ScopedActiveUserImpersonation &) = delete;
+    bool isImpersonating() const
+    {
+      return m_impersonating;
+    }
+
+  private:
+    HANDLE m_token = nullptr;
+    bool m_impersonating = false;
+  };
+
 private:
   void clearConverters();
   bool isAvailable(Format) const;

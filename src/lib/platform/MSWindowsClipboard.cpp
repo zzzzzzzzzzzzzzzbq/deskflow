@@ -50,49 +50,47 @@ bool isRunningAsSystem()
   return isSystem;
 }
 
-class ActiveUserImpersonation
+bool isThreadImpersonating()
 {
-public:
-  ActiveUserImpersonation()
-  {
-    if (!isRunningAsSystem())
-      return;
-
-    const DWORD sessionId = WTSGetActiveConsoleSessionId();
-    if (sessionId == 0xFFFFFFFF)
-      return;
-
-    if (!WTSQueryUserToken(sessionId, &m_token)) {
-      LOG_DEBUG("unable to query active user token for clipboard file read: %lu", GetLastError());
-      return;
-    }
-
-    if (ImpersonateLoggedOnUser(m_token)) {
-      m_impersonating = true;
-    } else {
-      LOG_DEBUG("unable to impersonate active user for clipboard file read: %lu", GetLastError());
-    }
-  }
-
-  ~ActiveUserImpersonation()
-  {
-    if (m_impersonating) {
-      RevertToSelf();
-    }
-    if (m_token != nullptr) {
-      CloseHandle(m_token);
-    }
-  }
-
-  ActiveUserImpersonation(const ActiveUserImpersonation &) = delete;
-  ActiveUserImpersonation &operator=(const ActiveUserImpersonation &) = delete;
-
-private:
-  HANDLE m_token = nullptr;
-  bool m_impersonating = false;
-};
+  HANDLE token = nullptr;
+  if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
+    return false;
+  CloseHandle(token);
+  return true;
+}
 
 } // namespace
+
+MSWindowsClipboard::ScopedActiveUserImpersonation::ScopedActiveUserImpersonation()
+{
+  if (isThreadImpersonating() || !isRunningAsSystem())
+    return;
+
+  const DWORD sessionId = WTSGetActiveConsoleSessionId();
+  if (sessionId == 0xFFFFFFFF)
+    return;
+
+  if (!WTSQueryUserToken(sessionId, &m_token)) {
+    LOG_DEBUG("unable to query active user token for clipboard read: %lu", GetLastError());
+    return;
+  }
+
+  if (ImpersonateLoggedOnUser(m_token)) {
+    m_impersonating = true;
+  } else {
+    LOG_DEBUG("unable to impersonate active user for clipboard read: %lu", GetLastError());
+  }
+}
+
+MSWindowsClipboard::ScopedActiveUserImpersonation::~ScopedActiveUserImpersonation()
+{
+  if (m_impersonating) {
+    RevertToSelf();
+  }
+  if (m_token != nullptr) {
+    CloseHandle(m_token);
+  }
+}
 
 //
 // MSWindowsClipboard
@@ -350,7 +348,7 @@ std::string MSWindowsClipboard::read(Format format) const
         return {};
       paths.append(QString::fromWCharArray(path.data(), length));
     }
-    ActiveUserImpersonation impersonation;
+    ScopedActiveUserImpersonation impersonation;
     return deskflow::clipboardFiles::pack(paths);
   }
 

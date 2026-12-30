@@ -1393,9 +1393,15 @@ void MSWindowsComputer::startClipboardRead()
   LOG_DEBUG("reading clipboard in the background");
   m_readingSequenceNumber = GetClipboardSequenceNumber();
   m_readingClipboard = std::make_unique<Clipboard>();
-  m_clipboardReader = std::thread([clipboard = m_readingClipboard.get(), window = m_window] {
+  m_clipboardReader = std::thread([clipboard = m_readingClipboard.get(), window = m_window,
+                                   seq = m_readingSequenceNumber] {
+    MSWindowsClipboard::ScopedActiveUserImpersonation impersonation;
     MSWindowsClipboard src(nullptr);
     Clipboard::copy(clipboard, &src);
+    LOG_DEBUG(
+        "clipboard read done: seq=%lu, formats=%d, hasFiles=%d, impersonated=%d", seq, CountClipboardFormats(),
+        IsClipboardFormatAvailable(CF_HDROP) != 0, impersonation.isImpersonating() ? 1 : 0
+    );
     src.logUnreadableFormats();
     PostMessage(window, kClipboardReadMessage, 0, 0);
   });
