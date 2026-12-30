@@ -19,6 +19,8 @@
 
 #if defined(Q_OS_WIN)
 #include "arch/win32/ArchMiscWindows.h"
+#include "platform/MSWindowsClipboard.h"
+#include <cstring>
 #endif
 
 #include <QApplication>
@@ -70,6 +72,11 @@ App *createApp(const CoreArgParser &parser, EventQueue &events, const QString &p
 int main(int argc, char **argv)
 {
 #if defined(Q_OS_WIN)
+  for (int i = 1; i < argc; ++i) {
+    if (std::strcmp(argv[i], "--read-clipboard-files") == 0) {
+      return MSWindowsClipboard::dumpClipboardFilesToStdout();
+    }
+  }
   ArchMiscWindows::setInstanceWin32(GetModuleHandle(nullptr));
 #endif
 

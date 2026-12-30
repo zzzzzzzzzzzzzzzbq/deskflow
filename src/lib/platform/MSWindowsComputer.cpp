@@ -22,6 +22,7 @@
 #include "deskflow/Clipboard.h"
 #include "deskflow/DisplayException.h"
 #include "deskflow/KeyMap.h"
+#include "platform/ClipboardFiles.h"
 #include "platform/MSWindowsClipboard.h"
 #include "platform/MSWindowsDesks.h"
 #include "platform/MSWindowsEventQueueBuffer.h"
@@ -1398,9 +1399,21 @@ void MSWindowsComputer::startClipboardRead()
     MSWindowsClipboard::ScopedActiveUserImpersonation impersonation;
     MSWindowsClipboard src(nullptr);
     Clipboard::copy(clipboard, &src);
+    const int formats = CountClipboardFormats();
+    const bool hasFiles = IsClipboardFormatAvailable(CF_HDROP) != 0;
+    if (formats == 0 && !hasFiles) {
+      const QStringList paths = MSWindowsClipboard::readFilesAsActiveUser();
+      if (!paths.isEmpty()) {
+        const std::string packed = deskflow::clipboardFiles::pack(paths);
+        if (!packed.empty() && clipboard->open(0)) {
+          clipboard->add(IClipboard::Format::Files, packed);
+          clipboard->close();
+        }
+      }
+    }
     LOG_DEBUG(
-        "clipboard read done: seq=%lu, formats=%d, hasFiles=%d, impersonated=%d", seq, CountClipboardFormats(),
-        IsClipboardFormatAvailable(CF_HDROP) != 0, impersonation.isImpersonating() ? 1 : 0
+        "clipboard read done: seq=%lu, formats=%d, hasFiles=%d, impersonated=%d", seq, formats, hasFiles,
+        impersonation.isImpersonating() ? 1 : 0
     );
     src.logUnreadableFormats();
     PostMessage(window, kClipboardReadMessage, 0, 0);

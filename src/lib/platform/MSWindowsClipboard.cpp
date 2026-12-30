@@ -92,6 +92,166 @@ MSWindowsClipboard::ScopedActiveUserImpersonation::~ScopedActiveUserImpersonatio
   }
 }
 
+int MSWindowsClipboard::dumpClipboardFilesToStdout()
+{
+  bool opened = false;
+  for (int i = 0; i < 5; ++i) {
+    if (OpenClipboard(nullptr)) {
+      opened = true;
+      break;
+    }
+    Sleep(5);
+  }
+  if (!opened) {
+    return 1;
+  }
+
+  std::string payload;
+  if (IsClipboardFormatAvailable(CF_HDROP)) {
+    const auto drop = static_cast<HDROP>(GetClipboardData(CF_HDROP));
+    if (drop) {
+      const UINT count = DragQueryFileW(drop, 0xffffffff, nullptr, 0);
+      if (count <= 8192) {
+        for (UINT index = 0; index < count; ++index) {
+          const UINT length = DragQueryFileW(drop, index, nullptr, 0);
+          if (!length || length > 4096) {
+            payload.clear();
+            break;
+          }
+          std::wstring path(length + 1, L'\0');
+          if (DragQueryFileW(drop, index, path.data(), length + 1) != length) {
+            payload.clear();
+            break;
+          }
+          const QByteArray utf8 = QString::fromWCharArray(path.data(), length).toUtf8();
+          payload.append(utf8.constData(), static_cast<size_t>(utf8.size()));
+          payload.push_back('\0');
+        }
+      }
+    }
+  }
+  CloseClipboard();
+
+  HANDLE stdoutHandle = GetStdHandle(STD_OUTPUT_HANDLE);
+  if (stdoutHandle != INVALID_HANDLE_VALUE && stdoutHandle != nullptr && !payload.empty()) {
+    DWORD written = 0;
+    size_t offset = 0;
+    while (offset < payload.size()) {
+      const DWORD chunk = static_cast<DWORD>(std::min<size_t>(payload.size() - offset, 64 * 1024));
+      if (!WriteFile(stdoutHandle, payload.data() + offset, chunk, &written, nullptr) || written == 0)
+        break;
+      offset += written;
+    }
+  }
+  return 0;
+}
+
+QStringList MSWindowsClipboard::readFilesAsActiveUser()
+{
+  if (!isRunningAsSystem()) {
+    return {};
+  }
+
+  const DWORD sessionId = WTSGetActiveConsoleSessionId();
+  if (sessionId == 0xFFFFFFFF) {
+    return {};
+  }
+
+  HANDLE sourceToken = nullptr;
+  if (!WTSQueryUserToken(sessionId, &sourceToken)) {
+    LOG_DEBUG("clipboard helper: WTSQueryUserToken failed: %lu", GetLastError());
+    return {};
+  }
+
+  HANDLE primaryToken = nullptr;
+  const BOOL dupOk = DuplicateTokenEx(
+      sourceToken,
+      TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID, nullptr,
+      SecurityImpersonation, TokenPrimary, &primaryToken
+  );
+  CloseHandle(sourceToken);
+  if (!dupOk) {
+    LOG_DEBUG("clipboard helper: DuplicateTokenEx failed: %lu", GetLastError());
+    return {};
+  }
+
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof(sa);
+  sa.bInheritHandle = TRUE;
+
+  HANDLE readPipe = nullptr;
+  HANDLE writePipe = nullptr;
+  if (!CreatePipe(&readPipe, &writePipe, &sa, 0)) {
+    LOG_DEBUG("clipboard helper: CreatePipe failed: %lu", GetLastError());
+    CloseHandle(primaryToken);
+    return {};
+  }
+  SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+
+  std::wstring exePath(MAX_PATH, L'\0');
+  DWORD exeLen = GetModuleFileNameW(nullptr, exePath.data(), static_cast<DWORD>(exePath.size()));
+  if (exeLen == 0 || exeLen >= exePath.size()) {
+    LOG_DEBUG("clipboard helper: GetModuleFileNameW failed: %lu", GetLastError());
+    CloseHandle(readPipe);
+    CloseHandle(writePipe);
+    CloseHandle(primaryToken);
+    return {};
+  }
+  exePath.resize(exeLen);
+
+  std::wstring cmdLine = L"\"" + exePath + L"\" --read-clipboard-files";
+  wchar_t desktopName[] = L"winsta0\\Default";
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  si.lpDesktop = desktopName;
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdOutput = writePipe;
+  si.hStdError = nullptr;
+  si.hStdInput = nullptr;
+
+  PROCESS_INFORMATION pi{};
+  const BOOL created = CreateProcessAsUserW(
+      primaryToken, exePath.data(), cmdLine.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si,
+      &pi
+  );
+  CloseHandle(writePipe);
+  CloseHandle(primaryToken);
+
+  if (!created) {
+    LOG_DEBUG("clipboard helper: CreateProcessAsUserW failed: %lu", GetLastError());
+    CloseHandle(readPipe);
+    return {};
+  }
+
+  QByteArray output;
+  char buffer[4096];
+  DWORD bytesRead = 0;
+  constexpr qsizetype kMaxOutputBytes = 2 * 1024 * 1024;
+  while (ReadFile(readPipe, buffer, sizeof(buffer), &bytesRead, nullptr) && bytesRead > 0) {
+    output.append(buffer, static_cast<qsizetype>(bytesRead));
+    if (output.size() > kMaxOutputBytes) {
+      output.clear();
+      break;
+    }
+  }
+  CloseHandle(readPipe);
+
+  if (WaitForSingleObject(pi.hProcess, 3000) == WAIT_TIMEOUT) {
+    TerminateProcess(pi.hProcess, 1);
+  }
+  CloseHandle(pi.hProcess);
+  CloseHandle(pi.hThread);
+
+  QStringList paths;
+  for (const QByteArray &entry : output.split('\0')) {
+    if (!entry.isEmpty()) {
+      paths.append(QString::fromUtf8(entry));
+    }
+  }
+  LOG_DEBUG("clipboard helper: read %lld file(s) as active user", static_cast<long long>(paths.size()));
+  return paths;
+}
+
 //
 // MSWindowsClipboard
 //

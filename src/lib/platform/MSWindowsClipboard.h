@@ -10,6 +10,8 @@
 
 #include "deskflow/IClipboard.h"
 
+#include <QStringList>
+
 #include <mutex>
 #include <vector>
 
@@ -56,6 +58,12 @@ public:
 
   void setFacade(IMSWindowsClipboardFacade &facade);
   void logUnreadableFormats() const;
+
+  //! Helper entry point for `deskflow-core --read-clipboard-files` (runs under active user token)
+  static int dumpClipboardFilesToStdout();
+
+  //! When running as SYSTEM, spawns a short-lived helper as the active user to read CF_HDROP
+  static QStringList readFilesAsActiveUser();
 
   //! Impersonate the active console session user while in scope when running as SYSTEM (re-entrant)
   class ScopedActiveUserImpersonation
