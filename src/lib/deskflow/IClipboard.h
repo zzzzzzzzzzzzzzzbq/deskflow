@@ -190,8 +190,9 @@ private:
   static void writeUInt32(std::string *, uint32_t);
 
   // unchanged images go before the bitmap, so apps that take the first image type offered get the original
-  static constexpr Format kCopyOrder[] = {Format::Text, Format::HTML, Format::RTF,  Format::GIF,  Format::SVG,
-                                          Format::PNG,  Format::JPEG, Format::WebP, Format::TIFF, Format::Bitmap};
+  static constexpr Format kCopyOrder[] = {Format::Text, Format::HTML, Format::RTF,    Format::GIF,
+                                          Format::SVG,  Format::PNG,  Format::JPEG,   Format::WebP,
+                                          Format::TIFF, Format::Bitmap, Format::Files};
   static_assert(std::size(kCopyOrder) == static_cast<size_t>(Format::TotalFormats));
 
   static constexpr Format kImageFiles[] = {Format::GIF,  Format::SVG,  Format::PNG,
