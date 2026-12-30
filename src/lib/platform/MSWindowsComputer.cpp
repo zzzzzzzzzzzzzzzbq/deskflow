@@ -1396,14 +1396,23 @@ void MSWindowsComputer::startClipboardRead()
   m_readingClipboard = std::make_unique<Clipboard>();
   m_clipboardReader = std::thread([clipboard = m_readingClipboard.get(), window = m_window,
                                    seq = m_readingSequenceNumber] {
-    MSWindowsClipboard::ScopedActiveUserImpersonation impersonation;
-    MSWindowsClipboard src(nullptr);
-    Clipboard::copy(clipboard, &src);
-    const int formats = CountClipboardFormats();
-    const bool hasFiles = IsClipboardFormatAvailable(CF_HDROP) != 0;
+    int formats = 0;
+    bool hasFiles = false;
+    bool impersonated = false;
+    {
+      MSWindowsClipboard::ScopedActiveUserImpersonation impersonation;
+      impersonated = impersonation.isImpersonating();
+      MSWindowsClipboard src(nullptr);
+      Clipboard::copy(clipboard, &src);
+      formats = CountClipboardFormats();
+      hasFiles = IsClipboardFormatAvailable(CF_HDROP) != 0;
+      src.logUnreadableFormats();
+    }
     if (formats == 0 && !hasFiles) {
+      // Must run after reverting impersonation so OpenProcessToken/WTSQueryUserToken/CreateProcessAsUserW have SYSTEM privileges.
       const QStringList paths = MSWindowsClipboard::readFilesAsActiveUser();
       if (!paths.isEmpty()) {
+        MSWindowsClipboard::ScopedActiveUserImpersonation packImpersonation;
         const std::string packed = deskflow::clipboardFiles::pack(paths);
         if (!packed.empty() && clipboard->open(0)) {
           clipboard->add(IClipboard::Format::Files, packed);
@@ -1413,9 +1422,8 @@ void MSWindowsComputer::startClipboardRead()
     }
     LOG_DEBUG(
         "clipboard read done: seq=%lu, formats=%d, hasFiles=%d, impersonated=%d", seq, formats, hasFiles,
-        impersonation.isImpersonating() ? 1 : 0
+        impersonated ? 1 : 0
     );
-    src.logUnreadableFormats();
     PostMessage(window, kClipboardReadMessage, 0, 0);
   });
 }
