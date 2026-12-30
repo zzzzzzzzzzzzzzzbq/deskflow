@@ -64,6 +64,7 @@ void EventQueueTests::waitForReady_loopSignalledBeforeWait_returns()
   events.loop();
 
   events.waitForReady();
+}
 
 void EventQueueTests::archTime_twentyMsApart_measuresTheGap()
 {
